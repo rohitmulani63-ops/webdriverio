@@ -30,6 +30,13 @@ jobs:
       - name: Get Core Dependencies
         uses: ./.github/workflows/actions/get-core-dependencies
 
+      - name: 0) build packages (same as upstream build.yml)
+        run: pnpm run setup
+        shell: bash
+        env:
+          NODE_ENV: production
+          GITHUB_AUTH: ${{ github.token }}
+
       - name: 1) with the fix, pIteration tests pass
         run: pnpm exec vitest --config vitest.config.ts --run packages/wdio-utils/tests/pIteration.test.ts
         shell: bash
