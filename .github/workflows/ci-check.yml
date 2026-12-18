@@ -1,0 +1,57 @@
+name: ci-check findIndexSeries
+
+on:
+  push:
+    branches:
+      - 'ci-check/**'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Preserve LF on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+        shell: bash
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Get Core Dependencies
+        uses: ./.github/workflows/actions/get-core-dependencies
+
+      - name: 1) with the fix, pIteration tests pass
+        run: pnpm exec vitest --config vitest.config.ts --run packages/wdio-utils/tests/pIteration.test.ts
+        shell: bash
+
+      - name: 2) with the fix, all @wdio/utils unit tests pass
+        run: pnpm exec vitest --config vitest.config.ts --run packages/wdio-utils
+        shell: bash
+
+      - name: 3) lint the two changed files
+        run: pnpm exec oxlint packages/wdio-utils/src/pIteration.ts packages/wdio-utils/tests/pIteration.test.ts
+        shell: bash
+
+      - name: 4) must-fail - old source, new tests
+        run: |
+          git checkout e6f19623347ed6450563534250e35aab423a71e9 -- packages/wdio-utils/src/pIteration.ts
+          git diff --stat
+          set +e
+          pnpm exec vitest --config vitest.config.ts --run packages/wdio-utils/tests/pIteration.test.ts -t "findIndexSeries returns -1" > mustfail.log 2>&1
+          code=$?
+          set -e
+          cat mustfail.log
+          if [ "$code" -eq 0 ]; then echo "EXPECTED FAILURE DID NOT HAPPEN"; exit 1; fi
+          grep -E "2 failed" mustfail.log || { echo "expected exactly 2 failing tests"; exit 1; }
+          echo "OK: the 2 new tests fail on the old code (exit $code)"
+        shell: bash
