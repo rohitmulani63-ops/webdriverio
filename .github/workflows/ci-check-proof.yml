@@ -1,0 +1,43 @@
+name: ci-check proof (fork only)
+
+on:
+  push:
+    branches: ['ci-check/**']
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/workflows/actions/get-core-dependencies
+
+      - name: 0) build packages (with the fix)
+        run: pnpm run setup
+        env:
+          NODE_ENV: production
+
+      - name: 1) real Chrome example, with the fix
+        working-directory: examples/standalone
+        run: |
+          node find-index-series.js | tee proof-fixed.log
+          grep -Fx "findIndexSeries match: 1" proof-fixed.log
+          grep -Fx "findIndexSeries no match: -1" proof-fixed.log
+
+      - name: 2) must-fail - same example on the old source (e6f19623)
+        run: |
+          git checkout e6f19623347ed6450563534250e35aab423a71e9 -- packages/wdio-utils/src/pIteration.ts
+          pnpm run setup
+          cd examples/standalone
+          node find-index-series.js | tee proof-old.log
+          grep -Fx "findIndexSeries match: 1" proof-old.log
+          grep -Fx "findIndexSeries no match: undefined" proof-old.log
+          echo "OK: the old code returns undefined, the fix returns -1"
+        env:
+          NODE_ENV: production
