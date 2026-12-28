@@ -1026,6 +1026,21 @@ describe('CucumberAdapter', () => {
         )
     })
 
+    it('passes a duration with its whole seconds to afterStep and afterScenario', async () => {
+        const adapter = await CucumberAdapter.init!('0-0', {}, ['/foo/bar'], {}, {}, {}, false, 'progress')
+        adapter.addWdioHooks({ afterStep: 'afterStep', afterScenario: 'afterScenario' }, { methods: Cucumber })
+
+        const world = { result: { status: 'PASSED', duration: { seconds: 2, nanos: 5e6 } } }
+        // @ts-expect-error
+        vi.mocked(Cucumber.AfterStep).mock.calls[0][0](world)
+        // @ts-expect-error
+        vi.mocked(Cucumber.After).mock.calls[0][0](world)
+
+        const result = expect.objectContaining({ duration: 2005 })
+        expect(executeHooksWithArgs).toBeCalledWith('afterStep', 'afterStep', expect.arrayContaining([result]))
+        expect(executeHooksWithArgs).toBeCalledWith('afterScenario', 'afterScenario', expect.arrayContaining([result]))
+    })
+
     it('can run when filtering by tag at Feature level', async () => {
         const adapter = await CucumberAdapter.init!(
             '0-0',

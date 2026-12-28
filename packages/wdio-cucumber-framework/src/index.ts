@@ -87,7 +87,8 @@ function getResultObject(
             world.result?.status === Status.PASSED ||
             world.result?.status === Status.SKIPPED,
         error: world.result?.message as string,
-        duration: (world.result?.duration?.nanos as number) / 1e6, // convert into ms
+        // Cucumber gives whole seconds and the nanoseconds of the rest, convert both into ms
+        duration: (world.result?.duration?.seconds as number) * 1000 + (world.result?.duration?.nanos as number) / 1e6,
     }
 }
 

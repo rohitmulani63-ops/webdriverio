@@ -26,6 +26,11 @@ export const config = Object.assign({}, baseConfig, {
         ) {
             throw new Error("step data doesn't match")
         }
+        // this step takes 5.5 seconds; an error thrown in a hook would only be logged
+        if (step.text === 'this is a step with timeout' && !(result.duration >= 5000)) {
+            console.log(new Error(`AssertionError: afterStep got a duration of ${result.duration}ms`))
+            process.exit(1)
+        }
         browser.Cucumber_Test = 1
     },
     afterScenario: async () => {
