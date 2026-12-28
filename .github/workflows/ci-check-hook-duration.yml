@@ -1,0 +1,131 @@
+name: ci-check hook duration (fork only)
+
+on:
+  push:
+    branches: ['ci-check/cucumber-hook-duration*']
+
+permissions:
+  contents: read
+
+env:
+  # the commit before the fix
+  BASE: bdb1ff208b6bb5d535c5e31421ade74d1694cadc
+  SOURCE: packages/wdio-cucumber-framework/src/index.ts
+  NO_COLOR: '1'
+
+jobs:
+  check:
+    name: ${{ matrix.part }}, ${{ matrix.code }} code
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: unit, code: new }
+          - { part: unit, code: old }
+          - { part: smoke, code: new }
+          - { part: smoke, code: old }
+          - { part: other-suites, code: new }
+          - { part: lint, code: new }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - uses: ./.github/workflows/actions/get-core-dependencies
+
+      - name: Versions
+        run: echo "node $(node --version), pnpm $(pnpm --version), $(uname -sm)"
+
+      - name: Old source, new tests
+        if: matrix.code == 'old'
+        run: |
+          git checkout -q "$BASE" -- "$SOURCE"
+          test "$(git diff --cached --name-only)" = "$SOURCE"
+          echo "OK: only the source file is the old one"
+
+      - name: Build
+        run: |
+          if pnpm run setup > "$RUNNER_TEMP/build.log" 2>&1; then echo "build: pass"; else echo "build: FAIL"; exit 1; fi
+        env:
+          NODE_ENV: production
+
+      - name: Unit tests, new code
+        if: matrix.part == 'unit' && matrix.code == 'new'
+        run: |
+          code=0
+          pnpm exec vitest --config vitest.config.ts --run packages/wdio-cucumber-framework > "$RUNNER_TEMP/unit.log" 2>&1 || code=$?
+          grep -E '^ *(Test Files|Tests) ' "$RUNNER_TEMP/unit.log" || true
+          if [ "$code" -ne 0 ]; then echo "unit: FAIL (exit $code)"; exit 1; fi
+          echo "unit: pass"
+
+      - name: Unit tests, old code, exactly the new test has to fail
+        if: matrix.part == 'unit' && matrix.code == 'old'
+        run: |
+          code=0
+          pnpm exec vitest --config vitest.config.ts --run packages/wdio-cucumber-framework > "$RUNNER_TEMP/unit.log" 2>&1 || code=$?
+          grep -E '^ *(Test Files|Tests) ' "$RUNNER_TEMP/unit.log" || true
+          if [ "$code" -eq 0 ]; then echo "FAIL: the old code passed"; exit 1; fi
+          grep -qE '^ *Tests +1 failed ' "$RUNNER_TEMP/unit.log" || { echo "FAIL: expected exactly 1 failed test"; exit 1; }
+          grep -qE 'FAIL .*passes a duration with its whole seconds' "$RUNNER_TEMP/unit.log" || { echo "FAIL: another test failed"; exit 1; }
+          echo "OK: only the new test fails on the old code"
+
+      # the smoke runner hides what a worker prints, so the durations go to a file
+      - name: Write the durations of the long step to a file
+        if: matrix.part == 'smoke'
+        run: |
+          cat >> tests/helpers/cucumber-hooks.conf.js <<'EOF'
+          import fs from 'node:fs'
+          const check = config.afterStep
+          config.afterStep = async function (step, scenario, result, context) {
+              if (step.text === 'this is a step with timeout') {
+                  fs.appendFileSync(process.env.DURATION_LOG, `${result.duration}\n`)
+              }
+              return check.call(this, step, scenario, result, context)
+          }
+          EOF
+
+      - name: Smoke suite, new code
+        if: matrix.part == 'smoke' && matrix.code == 'new'
+        working-directory: tests
+        env:
+          DURATION_LOG: ${{ runner.temp }}/duration.log
+        run: |
+          code=0
+          node ./smoke.runner.js cucumberTestrunner > "$RUNNER_TEMP/smoke.log" 2>&1 || code=$?
+          test -s "$DURATION_LOG" || { echo "FAIL: no duration was written (exit $code)"; exit 1; }
+          echo "duration in afterStep, in ms: $(tr '\n' ' ' < "$DURATION_LOG")"
+          if [ "$code" -ne 0 ]; then echo "cucumberTestrunner: FAIL (exit $code)"; exit 1; fi
+          awk '!($1 >= 5000 && $1 < 10000) { bad = 1 } END { exit bad }' "$DURATION_LOG" || { echo "FAIL: wrong duration"; exit 1; }
+          echo "cucumberTestrunner: pass"
+
+      - name: Smoke suite, old code, the new check has to fail
+        if: matrix.part == 'smoke' && matrix.code == 'old'
+        working-directory: tests
+        env:
+          DURATION_LOG: ${{ runner.temp }}/duration.log
+        run: |
+          code=0
+          node ./smoke.runner.js cucumberTestrunner > "$RUNNER_TEMP/smoke.log" 2>&1 || code=$?
+          test -s "$DURATION_LOG" || { echo "FAIL: no duration was written (exit $code)"; exit 1; }
+          echo "duration in afterStep, in ms: $(tr '\n' ' ' < "$DURATION_LOG")"
+          if [ "$code" -eq 0 ]; then echo "FAIL: the old code passed"; exit 1; fi
+          awk '!($1 > 0 && $1 < 1000) { bad = 1 } END { exit bad }' "$DURATION_LOG" || { echo "FAIL: it failed for another reason"; exit 1; }
+          echo "OK: the new check fails on the old code (exit $code)"
+
+      - name: Other suites with the same config
+        if: matrix.part == 'other-suites'
+        working-directory: tests
+        run: |
+          bad=0
+          for suite in cucumberTestrunnerByLineNumber cucumberFailAmbiguousDefinitions cucumberPendingTest cucumberFileOption cucumberSkipTag; do
+            if node ./smoke.runner.js "$suite" > "$RUNNER_TEMP/$suite.log" 2>&1; then echo "$suite: pass"; else echo "$suite: FAIL"; bad=1; fi
+          done
+          exit "$bad"
+
+      - name: Lint the changed files
+        if: matrix.part == 'lint'
+        run: |
+          if pnpm exec oxlint "$SOURCE" packages/wdio-cucumber-framework/tests/adapter.test.ts tests/helpers/cucumber-hooks.conf.js > "$RUNNER_TEMP/lint.log" 2>&1; then echo "lint: pass"; else echo "lint: FAIL"; exit 1; fi
