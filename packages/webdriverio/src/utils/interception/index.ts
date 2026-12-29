@@ -779,7 +779,7 @@ export default class WebDriverInterception {
                     return acc
                 }, {} as Record<string, string>))
                 : Object.entries(this.#filterOptions.requestHeaders).every(([key, value]) => {
-                    const header = request.request.headers.find(({ name }) => name === key)
+                    const header = request.request.headers.find(({ name }) => name.toLowerCase() === key.toLowerCase())
                     if (!header) {
                         return false
                     }
@@ -799,7 +799,7 @@ export default class WebDriverInterception {
                     return acc
                 }, {} as Record<string, string>))
                 : Object.entries(this.#filterOptions.responseHeaders).every(([key, value]) => {
-                    const header = request.response.headers.find(({ name }) => name === key)
+                    const header = request.response.headers.find(({ name }) => name.toLowerCase() === key.toLowerCase())
                     if (!header) {
                         return false
                     }
