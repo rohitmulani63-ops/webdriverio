@@ -1,0 +1,107 @@
+name: ci-check mock headers (fork only)
+
+on:
+  push:
+    branches: ['ci-check/mock-header-names*']
+
+permissions:
+  contents: read
+
+env:
+  # the commit before the fix
+  BASE: d5372b186de688085fa762408c97fb38beed5e1d
+  SOURCE: packages/webdriverio/src/utils/interception/index.ts
+  TESTS: packages/webdriverio/tests/utils/interception
+  NO_COLOR: '1'
+
+jobs:
+  check:
+    name: ${{ matrix.part }}, ${{ matrix.code }} code
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: unit, code: new }
+          - { part: unit, code: old }
+          - { part: chrome, code: new }
+          - { part: chrome, code: old }
+          - { part: package, code: new }
+          - { part: lint-and-typings, code: new }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - uses: ./.github/workflows/actions/get-core-dependencies
+
+      - name: Versions
+        run: echo "node $(node --version), pnpm $(pnpm --version), $(uname -sm), $(google-chrome --version)"
+
+      - name: Old source, new tests
+        if: matrix.code == 'old'
+        run: |
+          git checkout -q "$BASE" -- "$SOURCE"
+          test "$(git diff --cached --name-only)" = "$SOURCE"
+          echo "OK: only the source file is the old one"
+
+      - name: Build
+        run: |
+          if pnpm run setup > "$RUNNER_TEMP/build.log" 2>&1; then echo "build: pass"; else echo "build: FAIL"; exit 1; fi
+        env:
+          NODE_ENV: production
+
+      - name: Unit tests, new code
+        if: matrix.part == 'unit' && matrix.code == 'new'
+        run: |
+          code=0
+          pnpm exec vitest --config vitest.config.ts --run --coverage.enabled=false "$TESTS" > "$RUNNER_TEMP/unit.log" 2>&1 || code=$?
+          grep -E '^ *(Test Files|Tests) ' "$RUNNER_TEMP/unit.log" || true
+          if [ "$code" -ne 0 ]; then echo "unit: FAIL (exit $code)"; exit 1; fi
+          echo "unit: pass"
+
+      - name: Unit tests, old code, exactly the four new tests have to fail
+        if: matrix.part == 'unit' && matrix.code == 'old'
+        run: |
+          code=0
+          pnpm exec vitest --config vitest.config.ts --run --coverage.enabled=false "$TESTS" > "$RUNNER_TEMP/unit.log" 2>&1 || code=$?
+          grep -E '^ *(Test Files|Tests) ' "$RUNNER_TEMP/unit.log" || true
+          if [ "$code" -eq 0 ]; then echo "FAIL: the old code passed"; exit 1; fi
+          grep -qE '^ *Tests +4 failed ' "$RUNNER_TEMP/unit.log" || { echo "FAIL: expected exactly 4 failed tests"; exit 1; }
+          test "$(grep -E '^ *FAIL .*matches the (request|response)Headers filter' "$RUNNER_TEMP/unit.log" | sort -u | wc -l)" -eq 4 || { echo "FAIL: other tests failed"; exit 1; }
+          echo "OK: exactly the new tests fail on the old code"
+
+      - name: Real Chrome over HTTP/2
+        if: matrix.part == 'chrome'
+        env:
+          CODE: ${{ matrix.code }}
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$RUNNER_TEMP/proof.key" -out "$RUNNER_TEMP/proof.crt" 2> /dev/null
+          cp .github/workflows/mock-headers.mjs examples/standalone/mock-headers.mjs
+          # the driver that is already on the runner, so nothing is downloaded
+          export CHROMEDRIVER_PATH="$CHROMEWEBDRIVER/chromedriver"
+          test -x "$CHROMEDRIVER_PATH" || { echo "FAIL: no Chromedriver on the runner"; exit 1; }
+          cd examples/standalone
+          node mock-headers.mjs "$CODE" "$RUNNER_TEMP/proof.key" "$RUNNER_TEMP/proof.crt"
+
+      - name: Unit tests of the whole package
+        if: matrix.part == 'package'
+        run: |
+          code=0
+          pnpm exec vitest --config vitest.config.ts --run --coverage.enabled=false packages/webdriverio/tests > "$RUNNER_TEMP/package.log" 2>&1 || code=$?
+          grep -E '^ *(Test Files|Tests) ' "$RUNNER_TEMP/package.log" || true
+          if [ "$code" -ne 0 ]; then grep -E '^ *FAIL ' "$RUNNER_TEMP/package.log" | sort -u | head -20; echo "package: FAIL (exit $code)"; exit 1; fi
+          echo "package: pass"
+
+      # two independent checks, side by side
+      - name: Lint and typings
+        if: matrix.part == 'lint-and-typings'
+        run: |
+          pnpm exec oxlint "$SOURCE" "$TESTS" > "$RUNNER_TEMP/lint.log" 2>&1 & lint=$!
+          pnpm run test:typings:webdriverio > "$RUNNER_TEMP/typings.log" 2>&1 & typings=$!
+          bad=0
+          if wait "$lint"; then echo "lint: pass"; else echo "lint: FAIL"; bad=1; fi
+          if wait "$typings"; then echo "typings: pass"; else echo "typings: FAIL"; bad=1; fi
+          exit "$bad"
