@@ -1,0 +1,113 @@
+name: ci-check mobile names (fork only)
+
+on:
+  push:
+    branches: ['ci-check/mobile-command-args*']
+
+permissions:
+  contents: read
+
+env:
+  # the commit before the fix
+  BASE: 104d6b223fe724efadcc047253e1cfd4cf6ef9f5
+  SOURCES: packages/webdriverio/src/commands/mobile
+  NO_COLOR: '1'
+
+jobs:
+  check:
+    name: ${{ matrix.part }}, ${{ matrix.code }} code
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: unit, code: new }
+          - { part: unit, code: old }
+          - { part: drivers, code: new }
+          - { part: drivers, code: old }
+          - { part: package, code: new }
+          - { part: lint-and-typings, code: new }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - uses: ./.github/workflows/actions/get-core-dependencies
+
+      - name: Versions
+        run: echo "node $(node --version), pnpm $(pnpm --version), $(uname -sm)"
+
+      - name: Old source, new tests
+        if: matrix.code == 'old'
+        run: |
+          git checkout -q "$BASE" -- "$SOURCES"
+          test "$(git diff --cached --name-only | wc -l)" -eq 5
+          test -z "$(git diff --cached --name-only | grep -v "^$SOURCES/" || true)"
+          echo "OK: only the five source files are the old ones"
+
+      - name: Build
+        run: |
+          if pnpm run setup > "$RUNNER_TEMP/build.log" 2>&1; then echo "build: pass"; else echo "build: FAIL"; exit 1; fi
+        env:
+          NODE_ENV: production
+
+      - name: Unit tests of the mobile commands, new code
+        if: matrix.part == 'unit' && matrix.code == 'new'
+        run: |
+          code=0
+          pnpm exec vitest --config vitest.config.ts --run --coverage.enabled=false packages/webdriverio/tests/commands/mobile > "$RUNNER_TEMP/unit.log" 2>&1 || code=$?
+          grep -E '^ *(Test Files|Tests) ' "$RUNNER_TEMP/unit.log" || true
+          if [ "$code" -ne 0 ]; then echo "unit: FAIL (exit $code)"; exit 1; fi
+          echo "unit: pass"
+
+      - name: Unit tests of the mobile commands, old code, the changed tests have to fail
+        if: matrix.part == 'unit' && matrix.code == 'old'
+        run: |
+          code=0
+          pnpm exec vitest --config vitest.config.ts --run --coverage.enabled=false packages/webdriverio/tests/commands/mobile > "$RUNNER_TEMP/unit.log" 2>&1 || code=$?
+          grep -E '^ *(Test Files|Tests) ' "$RUNNER_TEMP/unit.log" || true
+          if [ "$code" -eq 0 ]; then echo "FAIL: the old code passed"; exit 1; fi
+          grep -qE '^ *Test Files +5 failed ' "$RUNNER_TEMP/unit.log" || { echo "FAIL: expected exactly 5 failed files"; exit 1; }
+          grep -qE '^ *Tests +7 failed ' "$RUNNER_TEMP/unit.log" || { echo "FAIL: expected exactly 7 failed tests"; exit 1; }
+          for name in toggleEnrollTouchId unlock gsmSignal toggleNetworkSpeed powerAC; do
+            grep -qE "FAIL .*mobile/$name\.test\.ts" "$RUNNER_TEMP/unit.log" || { echo "FAIL: $name did not fail"; exit 1; }
+          done
+          echo "OK: exactly the changed tests fail on the old code"
+
+      # install scripts stay off; the drivers are only imported, nothing is started
+      - name: Calls against the real driver classes
+        if: matrix.part == 'drivers'
+        env:
+          CODE: ${{ matrix.code }}
+        run: |
+          bad=0
+          check() {
+            dir="$RUNNER_TEMP/$1"
+            mkdir "$dir"
+            echo '{"private":true}' > "$dir/package.json"
+            if ! npm install --prefix "$dir" --ignore-scripts --no-audit --no-fund "appium@$2" "appium-uiautomator2-driver@$3" "appium-xcuitest-driver@$4" > "$dir.log" 2>&1; then echo "$1: install FAIL"; bad=1; return; fi
+            echo "$1: appium $2, uiautomator2 driver $3, xcuitest driver $4"
+            node .github/workflows/mobile-names.mjs packages/webdriverio/build/node.js "$dir" "$CODE" || bad=1
+          }
+          check appium3 3.9.1 8.7.3 12.22.8
+          check appium4 4.1.0 10.13.0 13.16.1
+          exit "$bad"
+
+      - name: Unit tests of the whole package
+        if: matrix.part == 'package'
+        run: |
+          code=0
+          pnpm exec vitest --config vitest.config.ts --run --coverage.enabled=false packages/webdriverio/tests > "$RUNNER_TEMP/package.log" 2>&1 || code=$?
+          grep -E '^ *(Test Files|Tests) ' "$RUNNER_TEMP/package.log" || true
+          if [ "$code" -ne 0 ]; then grep -E '^ *FAIL ' "$RUNNER_TEMP/package.log" | sort -u | head -20; echo "package: FAIL (exit $code)"; exit 1; fi
+          echo "package: pass"
+
+      - name: Lint and typings
+        if: matrix.part == 'lint-and-typings'
+        run: |
+          bad=0
+          if pnpm exec oxlint packages/webdriverio/src/commands/mobile packages/webdriverio/tests/commands/mobile > "$RUNNER_TEMP/lint.log" 2>&1; then echo "lint: pass"; else echo "lint: FAIL"; bad=1; fi
+          if pnpm run test:typings:webdriverio > "$RUNNER_TEMP/typings.log" 2>&1; then echo "typings: pass"; else echo "typings: FAIL"; bad=1; fi
+          exit "$bad"
