@@ -69,6 +69,13 @@ function decodeHeader(value: local.NetworkBytesValue) {
         : UTF8_DECODER.decode(decodeBase64(value.value))
 }
 
+/**
+ * Header names are case-insensitive, and a header can be there more than once.
+ */
+function hasHeader(headers: local.NetworkHeader[], key: string, value: string) {
+    return headers.some((header) => header.name.toLowerCase() === key.toLowerCase() && decodeHeader(header.value) === value)
+}
+
 const getArrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get!
 const UTF8_DECODER = new TextDecoder('utf-8', { ignoreBOM: true })
 
@@ -778,14 +785,7 @@ export default class WebDriverInterception {
                     acc[name] = decodeHeader(value)
                     return acc
                 }, {} as Record<string, string>))
-                : Object.entries(this.#filterOptions.requestHeaders).every(([key, value]) => {
-                    const header = request.request.headers.find(({ name }) => name === key)
-                    if (!header) {
-                        return false
-                    }
-
-                    return decodeHeader(header.value) === value
-                })
+                : Object.entries(this.#filterOptions.requestHeaders).every(([key, value]) => hasHeader(request.request.headers, key, value))
         }
 
         if (isRequestMatching && includePostData) {
@@ -798,14 +798,7 @@ export default class WebDriverInterception {
                     acc[name] = decodeHeader(value)
                     return acc
                 }, {} as Record<string, string>))
-                : Object.entries(this.#filterOptions.responseHeaders).every(([key, value]) => {
-                    const header = request.response.headers.find(({ name }) => name === key)
-                    if (!header) {
-                        return false
-                    }
-
-                    return decodeHeader(header.value) === value
-                })
+                : Object.entries(this.#filterOptions.responseHeaders).every(([key, value]) => hasHeader(request.response.headers, key, value))
         }
 
         if (isRequestMatching && this.#filterOptions.statusCode && 'response' in request) {

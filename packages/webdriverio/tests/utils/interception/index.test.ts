@@ -282,6 +282,44 @@ describe('WebDriverInterception', () => {
         }
     )
 
+    it.each([
+        ['requestHeaders', 'Content-Type', 'content-type'],
+        ['requestHeaders', 'content-type', 'Content-Type'],
+        ['responseHeaders', 'Cache-Control', 'cache-control'],
+        ['responseHeaders', 'cache-control', 'Cache-Control']
+    ] as const)('matches the %s filter %s with the header %s', async (filterName, filterKey, name) => {
+        const respondTo = async (filterValue: string) => {
+            const browser = getResponseCollectionBrowserMock()
+            const mock = await WebDriverInterception.initiate('http://test.com/foo', { [filterName]: { [filterKey]: filterValue } }, browser)
+            const request = getResponseCollectionRequestStub()
+            const { headers } = filterName === 'requestHeaders' ? request.request : request.response
+            headers.push({ name, value: { type: 'string', value: 'foo' } })
+            mock.respond('matched')
+            browser.emit('network.responseStarted', request)
+            return vi.mocked(browser.networkProvideResponse).mock.calls[0][0].body
+        }
+
+        expect(await respondTo('foo')).toEqual({ type: 'string', value: 'matched' })
+        // only the name is case-insensitive, the value is not
+        expect(await respondTo('Foo')).toBeUndefined()
+    })
+
+    it.each(['requestHeaders', 'responseHeaders'] as const)('checks every header with the same name in %s', async (filterName) => {
+        const browser = getResponseCollectionBrowserMock()
+        const mock = await WebDriverInterception.initiate('http://test.com/foo', { [filterName]: { foo: 'second' } }, browser)
+        const request = getResponseCollectionRequestStub()
+        const { headers } = filterName === 'requestHeaders' ? request.request : request.response
+        headers.push(
+            { name: 'Foo', value: { type: 'string', value: 'first' } },
+            { name: 'foo', value: { type: 'string', value: 'second' } }
+        )
+        mock.respond('matched')
+        browser.emit('network.responseStarted', request)
+        expect(browser.networkProvideResponse).toHaveBeenCalledWith(expect.objectContaining({
+            body: { type: 'string', value: 'matched' }
+        }))
+    })
+
     it('initiate even when networkAddDataCollector is not supported', async () => {
         vi.resetModules()
         const FreshWebDriverInterception = (await import('../../../src/utils/interception/index.js')).default
