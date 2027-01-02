@@ -1,0 +1,104 @@
+name: ci-check sauce test runs (fork only)
+
+on:
+  push:
+    branches: ['ci-check/sauce-test-runs*']
+
+permissions:
+  contents: read
+
+env:
+  # the commit before the fix
+  BASE: e0e4baa428b90bd0a34f9dde1bd892f3077cd792
+  PACKAGE: packages/wdio-sauce-service
+  NO_COLOR: '1'
+
+jobs:
+  check:
+    name: ${{ matrix.part }}, ${{ matrix.code }} code
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: unit, code: new }
+          - { part: unit, code: old }
+          - { part: unit, code: changed }
+          - { part: testrunner, code: new }
+          - { part: testrunner, code: old }
+          - { part: smoke, code: new }
+          - { part: lint-and-types, code: new }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      - uses: ./.github/workflows/actions/get-core-dependencies
+
+      - name: Versions
+        run: echo "node $(node --version), pnpm $(pnpm --version), $(uname -sm)"
+
+      - name: Old source, new tests
+        if: matrix.code == 'old'
+        run: |
+          git checkout -q "$BASE" -- "$PACKAGE/src"
+          test "$(git diff --cached --name-only | tr '\n' ' ')" = "$PACKAGE/src/ci.ts $PACKAGE/src/service.ts "
+          echo "OK: only the two source files are the old ones"
+
+      # always taking the ref name would give pull requests "123/merge" as their branch;
+      # the test that guards this has to fail on it
+      - name: Leave GITHUB_HEAD_REF out of the new source
+        if: matrix.code == 'changed'
+        run: |
+          sed -i 's/process\.env\.GITHUB_HEAD_REF || //' "$PACKAGE/src/ci.ts"
+          test "$(git diff --numstat -- "$PACKAGE/src" | cut -f1,2 | tr '\t\n' '  ')" = "1 1 "
+          echo "OK: only this line changed"
+
+      - name: Build
+        run: |
+          if pnpm run setup > "$RUNNER_TEMP/build.log" 2>&1; then echo "build: pass"; else echo "build: FAIL"; exit 1; fi
+        env:
+          NODE_ENV: production
+
+      - name: Unit tests of the package
+        if: matrix.part == 'unit'
+        env:
+          CODE: ${{ matrix.code }}
+        run: |
+          pnpm exec vitest --config vitest.config.ts --run --coverage.enabled=false --reporter=json --outputFile="$RUNNER_TEMP/unit.json" "$PACKAGE/tests" > "$RUNNER_TEMP/unit.log" 2>&1 || true
+          node .github/workflows/sauce-judge.mjs "$CODE" "$RUNNER_TEMP/unit.json"
+
+      # the repo's own smoke suites, one after the other because both use the mock driver
+      - name: Named smoke suites
+        if: matrix.part == 'smoke'
+        run: |
+          bad=0
+          for suite in customService jasmineTestrunner; do
+            code=0
+            timeout 300 pnpm run test:smoke "$suite" > "$RUNNER_TEMP/$suite.log" 2>&1 || code=$?
+            echo "pnpm run test:smoke $suite: exit $code"
+            if [ "$code" -ne 0 ]; then bad=1; fi
+          done
+          exit "$bad"
+
+      - name: Real testrunner with Jasmine and Mocha
+        if: matrix.part == 'testrunner'
+        env:
+          CODE: ${{ matrix.code }}
+        run: |
+          cp .github/workflows/sauce-proof.mjs tests/sauce-proof.mjs
+          cd tests
+          node sauce-proof.mjs "$CODE"
+
+      # two independent checks, side by side
+      - name: Lint and types
+        if: matrix.part == 'lint-and-types'
+        run: |
+          pnpm exec oxlint "$PACKAGE" > "$RUNNER_TEMP/lint.log" 2>&1 & lint=$!
+          pnpm exec tsc --noEmit --skipLibCheck -p "$PACKAGE/tsconfig.json" > "$RUNNER_TEMP/types.log" 2>&1 & types=$!
+          bad=0
+          if wait "$lint"; then echo "lint: pass"; else echo "lint: FAIL"; bad=1; fi
+          if wait "$types"; then echo "types: pass"; else echo "types: FAIL"; grep -oE "^$PACKAGE/[^:]+: error TS[0-9]+" "$RUNNER_TEMP/types.log" | head -10 || true; bad=1; fi
+          exit "$bad"
