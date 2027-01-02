@@ -373,6 +373,25 @@ test('afterTest should collect testRun info', () => {
     expect(testRun.errors).toMatchObject([{ message: 'err', path: '/path/to/testfile' }])
 })
 
+test('afterTest should collect build and tags from sauce:options', () => {
+    const service = new SauceService({}, {
+        browserName: 'chrome',
+        'sauce:options': { build: 'my build', tags: ['tag1'] }
+    }, {} as any)
+    service.afterTest({ parent: 'foo', title: 'bar' } as any, {}, { passed: true } as any)
+    expect(service['_testRuns'][0].build_name).toBe('my build')
+    expect(service['_testRuns'][0].tags).toEqual(['tag1'])
+})
+
+test('afterTest should collect the full name of a Jasmine test', () => {
+    const service = new SauceService({}, {}, {} as any)
+    service.afterTest(
+        { id: 'spec0', description: 'bar', fullName: 'foo bar' } as any,
+        {}, { passed: true } as any
+    )
+    expect(service['_testRuns'][0].name).toBe('foo bar')
+})
+
 test('beforeFeature should set job-name', async () => {
     const service = new SauceService({}, {}, { user: 'foobar', key: '123' } as any)
     service['_browser'] = browser

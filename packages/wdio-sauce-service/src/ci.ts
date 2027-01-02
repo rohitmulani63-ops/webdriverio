@@ -4,7 +4,8 @@ const GITHUB = {
     matcher: () => !!process.env.GITHUB_ACTIONS,
     ci: {
         repo: process.env.GITHUB_REPOSITORY ?? '',
-        refName: process.env.GITHUB_HEAD_REF ?? process.env.GITHUB_REF_NAME ?? '',
+        // GITHUB_HEAD_REF is an empty string unless a pull request started the workflow
+        refName: process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || '',
         sha: process.env.GITHUB_SHA ?? '',
         user: process.env.GITHUB_ACTOR ?? '',
     },

@@ -486,9 +486,12 @@ export default class SauceService implements Services.ServiceInstance {
 
     private _collectTestRun(test: Frameworks.Test, results: Frameworks.TestResult) {
         const caps = this._capabilities as WebdriverIO.Capabilities
-        const sauceCaps = this._capabilities as Capabilities.SauceLabsCapabilities
+        const sauceCaps = caps?.['sauce:options'] || this._capabilities as Capabilities.SauceLabsCapabilities
         const testRun: TestRunRequestBody = {
-            name: `${test.parent} - ${test.title}`,
+            /**
+             * Jasmine has a full name, but no parent and title
+             */
+            name: test.fullName || `${test.parent} - ${test.title}`,
             start_time: this._testStartTime?.toISOString(),
             end_time: (new Date()).toISOString(),
             duration: results.duration || 0,
